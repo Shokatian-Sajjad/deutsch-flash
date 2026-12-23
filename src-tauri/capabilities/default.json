@@ -1,0 +1,8 @@
+{
+  "identifier": "default",
+  "description": "Default desktop capabilities for Deutsch Flash",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}
