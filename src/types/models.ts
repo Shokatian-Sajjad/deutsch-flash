@@ -128,6 +128,7 @@ export interface SyncMeta {
   error_message?: string;
   drive_file_id?: string;
   connected_email?: string;
+  cloud_word_count?: number;
 }
 
 export type QuizMode =

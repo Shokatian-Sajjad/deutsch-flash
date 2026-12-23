@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Copy,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -8,6 +9,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
   Loader2,
   Moon,
   RefreshCw,
@@ -30,10 +32,12 @@ import {
 } from '../services/groq';
 import {
   exchangeManualOAuthCode,
+  exportDevicePairingCode,
   getWebOAuthOrigin,
   getWebOAuthRedirectUri,
   GOOGLE_CLIENT_ID_SECRET,
   GOOGLE_CLIENT_SECRET_KEY,
+  importDevicePairingCode,
 } from '../services/syncEngine';
 import {
   getDeviceSecret,
@@ -55,6 +59,7 @@ interface SettingsViewProps {
   onSignInGoogle: () => Promise<void>;
   onSignOutGoogle: () => Promise<void>;
   onSyncNow: () => Promise<void>;
+  onPairingSuccess: () => Promise<void>;
   onOpenImportExport: () => void;
   onTriggerBackgroundAiNow: () => Promise<void>;
 }
@@ -71,6 +76,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSignInGoogle,
   onSignOutGoogle,
   onSyncNow,
+  onPairingSuccess,
   onOpenImportExport,
   onTriggerBackgroundAiNow,
 }) => {
@@ -88,6 +94,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [authError, setAuthError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
   const [showManualCodeBox, setShowManualCodeBox] = useState(false);
+  const [pairingInput, setPairingInput] = useState('');
+  const [pairingToast, setPairingToast] = useState<string | null>(null);
+  const [isPairing, setIsPairing] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -586,9 +595,100 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             )}
             {syncMeta.last_synced_at
-              ? `Last synced: ${new Date(syncMeta.last_synced_at).toLocaleString()}`
+              ? `Last synced: ${new Date(syncMeta.last_synced_at).toLocaleTimeString()}${
+                  syncMeta.cloud_word_count !== undefined
+                    ? ` (${syncMeta.cloud_word_count} words)`
+                    : ''
+                }`
               : 'Not synced yet'}
           </div>
+        </div>
+
+        {/* Instant Mac <-> iPhone Device Pairing Box (bypasses iOS standalone Safari isolation!) */}
+        <div className="rounded-xl border border-[#10B981]/35 bg-[#10B981]/8 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Link2 className="w-4 h-4 text-[#10B981]" />
+              <span>Instant Device Pairing (Mac ↔ iPhone / Windows)</span>
+            </div>
+            {isGoogleConnected && (
+              <button
+                type="button"
+                onClick={async () => {
+                  setAuthError(null);
+                  try {
+                    const code = await exportDevicePairingCode();
+                    await navigator.clipboard.writeText(code);
+                    setPairingToast(
+                      '✓ Pairing code copied! Paste it into Settings on your iPhone.'
+                    );
+                    setTimeout(() => setPairingToast(null), 5000);
+                  } catch (e) {
+                    setAuthError(
+                      e instanceof Error ? e.message : 'Could not copy pairing code.'
+                    );
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#FFB300] text-[#111827] hover:bg-[#FFB300]/90 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy Pairing Code for iPhone
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+            iOS Home-Screen apps isolate browser sign-ins. Paste a pairing code from your Mac below to transfer your Groq key & Google Drive login in 1 tap and sync immediately:
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={pairingInput}
+              onChange={(e) => setPairingInput(e.target.value)}
+              placeholder="Paste df_pair_v1:... code here"
+              className="flex-1 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs font-mono"
+            />
+            <button
+              type="button"
+              disabled={!pairingInput.trim() || isPairing || !isOnline}
+              onClick={async () => {
+                setAuthError(null);
+                setPairingToast(null);
+                setIsPairing(true);
+                try {
+                  const meta = await importDevicePairingCode(pairingInput);
+                  setPairingInput('');
+                  const [gk, cid, csec] = await Promise.all([
+                    getDeviceSecret(GROQ_API_KEY_SECRET),
+                    getDeviceSecret(GOOGLE_CLIENT_ID_SECRET),
+                    getDeviceSecret(GOOGLE_CLIENT_SECRET_KEY),
+                  ]);
+                  if (gk) {
+                    setGroqKey(gk);
+                    onGroqKeyUpdated(true);
+                  }
+                  if (cid) setGoogleClientId(cid);
+                  if (csec) setGoogleClientSecret(csec);
+                  await onPairingSuccess();
+                  setPairingToast(
+                    `✓ Paired & synced ${meta.cloud_word_count ?? ''} words from Google Drive!`
+                  );
+                } catch (e) {
+                  setAuthError(
+                    e instanceof Error ? e.message : 'Device pairing failed.'
+                  );
+                } finally {
+                  setIsPairing(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-[#10B981] text-white hover:bg-[#10B981]/90 disabled:opacity-45 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            >
+              {isPairing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isPairing ? 'Pairing & Syncing...' : 'Pair & Sync Now'}</span>
+            </button>
+          </div>
+          {pairingToast && (
+            <p className="text-xs font-semibold text-[#10B981]">{pairingToast}</p>
+          )}
         </div>
 
         {syncMeta.error_message?.startsWith('OAUTH_ISOLATED_CODE:') ? (

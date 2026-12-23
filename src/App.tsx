@@ -258,6 +258,8 @@ export const App: React.FC = () => {
   };
 
   const handleSyncNow = async () => {
+    const signed = await isGoogleSignedIn();
+    setIsGoogleConnected(signed);
     const meta = await syncWithGoogleDriveNow();
     setSyncMetaState(meta);
     setSettings(await getSettings());
@@ -611,6 +613,14 @@ export const App: React.FC = () => {
                 setSyncMetaState(meta);
               }}
               onSyncNow={handleSyncNow}
+              onPairingSuccess={async () => {
+                setIsGoogleConnected(await isGoogleSignedIn());
+                setSyncMetaState(await getSyncMeta());
+                setSettings(await getSettings());
+                const gk = await getGroqApiKey();
+                setHasGroqKey(Boolean(gk));
+                if (isOnline && gk) triggerBackgroundJobs();
+              }}
               onOpenImportExport={() => setShowImportExport(true)}
               onTriggerBackgroundAiNow={triggerBackgroundJobs}
             />

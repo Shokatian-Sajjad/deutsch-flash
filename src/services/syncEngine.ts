@@ -12,6 +12,9 @@ import {
   Word,
 } from '../types/models';
 import {
+  GROQ_API_KEY_SECRET,
+} from './groq';
+import {
   deleteDeviceSecret,
   getBrowserLocalStorage,
   getDeviceSecret,
@@ -129,6 +132,102 @@ async function createPkcePair(): Promise<{
   const digest = await crypto.subtle.digest('SHA-256', encoded);
   const challenge = base64UrlEncode(new Uint8Array(digest));
   return { verifier, challenge };
+}
+
+const PAIRING_PREFIX = 'df_pair_v1:';
+
+/**
+ * Exports a local device pairing code containing Groq key + Google OAuth refresh credentials
+ * so the user can pair their iOS Home-Screen PWA (or Windows PC) in 1 paste without fighting
+ * iOS Safari standalone container isolation.
+ */
+export async function exportDevicePairingCode(): Promise<string> {
+  const [groqKey, clientId, clientSecret, refreshToken, accessToken] =
+    await Promise.all([
+      getDeviceSecret(GROQ_API_KEY_SECRET),
+      getDeviceSecret(GOOGLE_CLIENT_ID_SECRET),
+      getDeviceSecret(GOOGLE_CLIENT_SECRET_KEY),
+      getDeviceSecret(GOOGLE_REFRESH_TOKEN_SECRET),
+      getDeviceSecret(GOOGLE_ACCESS_TOKEN_SECRET),
+    ]);
+
+  if (!clientId || (!refreshToken && !accessToken)) {
+    throw new Error(
+      'Sign in to Google Drive on this device first before generating a pairing code.'
+    );
+  }
+
+  const payload = JSON.stringify({
+    v: 1,
+    gk: groqKey ?? '',
+    cid: clientId,
+    cs: clientSecret ?? '',
+    rt: refreshToken ?? '',
+    at: accessToken ?? '',
+  });
+
+  const encoded = btoa(unescape(encodeURIComponent(payload)));
+  return `${PAIRING_PREFIX}${encoded}`;
+}
+
+export async function importDevicePairingCode(rawCode: string): Promise<SyncMeta> {
+  const trimmed = rawCode.trim();
+  if (!trimmed.startsWith(PAIRING_PREFIX)) {
+    throw new Error(
+      'Invalid pairing code. Copy the full code starting with "df_pair_v1:" from your Mac.'
+    );
+  }
+
+  let parsed: {
+    v?: number;
+    gk?: string;
+    cid?: string;
+    cs?: string;
+    rt?: string;
+    at?: string;
+  };
+  try {
+    const jsonStr = decodeURIComponent(
+      escape(atob(trimmed.slice(PAIRING_PREFIX.length)))
+    );
+    parsed = JSON.parse(jsonStr);
+  } catch {
+    throw new Error('Could not decode pairing code. Make sure the full text was copied.');
+  }
+
+  if (!parsed.cid || (!parsed.rt && !parsed.at)) {
+    throw new Error('Pairing code is missing Google Drive credentials.');
+  }
+
+  if (parsed.gk?.trim()) {
+    await setDeviceSecret(GROQ_API_KEY_SECRET, parsed.gk.trim());
+  }
+  await setDeviceSecret(GOOGLE_CLIENT_ID_SECRET, parsed.cid.trim());
+  if (parsed.cs?.trim()) {
+    await setDeviceSecret(GOOGLE_CLIENT_SECRET_KEY, parsed.cs.trim());
+  }
+  if (parsed.rt?.trim()) {
+    await setDeviceSecret(GOOGLE_REFRESH_TOKEN_SECRET, parsed.rt.trim());
+    // Force immediate refresh_token exchange to mint a fresh access_token inside this container
+    await deleteDeviceSecret(GOOGLE_ACCESS_TOKEN_SECRET);
+    await setDeviceSecret(GOOGLE_TOKEN_EXPIRY_SECRET, '0');
+  } else if (parsed.at?.trim()) {
+    await setDeviceSecret(GOOGLE_ACCESS_TOKEN_SECRET, parsed.at.trim());
+    await setDeviceSecret(
+      GOOGLE_TOKEN_EXPIRY_SECRET,
+      String(Date.now() + 3000 * 1000)
+    );
+  }
+
+  const freshToken = await getValidGoogleAccessToken();
+  const email = await fetchGoogleUserEmail(freshToken);
+  await setSyncMeta({
+    status: 'idle',
+    connected_email: email ?? 'Google Drive Paired',
+    error_message: undefined,
+  });
+
+  return syncWithGoogleDriveNow();
 }
 
 export async function isGoogleSignedIn(): Promise<boolean> {
@@ -642,7 +741,11 @@ export async function syncWithGoogleDriveNow(): Promise<SyncMeta> {
 
   const signedIn = await isGoogleSignedIn();
   if (!signedIn) {
-    return setSyncMeta({ status: 'idle' });
+    return setSyncMeta({
+      status: 'error',
+      error_message:
+        'Not signed in on this device yet. Paste a Device Pairing Code from your Mac or tap Sign In.',
+    });
   }
 
   syncInFlight = true;
@@ -683,11 +786,13 @@ export async function syncWithGoogleDriveNow(): Promise<SyncMeta> {
       merged
     );
 
+    const activeWordCount = merged.words.filter((w) => !w.is_deleted).length;
     scheduleNativeBackupMirror();
     return await setSyncMeta({
       status: 'synced',
       last_synced_at: nowIso,
       drive_file_id: savedFileId,
+      cloud_word_count: activeWordCount,
       error_message: undefined,
     });
   } catch (err) {
