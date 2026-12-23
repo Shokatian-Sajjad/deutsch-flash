@@ -29,6 +29,7 @@ import {
   GROQ_MODELS,
 } from '../services/groq';
 import {
+  exchangeManualOAuthCode,
   getWebOAuthOrigin,
   getWebOAuthRedirectUri,
   GOOGLE_CLIENT_ID_SECRET,
@@ -85,6 +86,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showOAuthGuide, setShowOAuthGuide] = useState(false);
   const [isConnectingGoogle, setIsConnectingGoogle] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [manualCode, setManualCode] = useState('');
+  const [showManualCodeBox, setShowManualCodeBox] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -588,10 +591,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {(authError || syncMeta.error_message) && (
-          <p className="text-xs text-[#EF4444] font-medium">
-            {authError ?? syncMeta.error_message}
-          </p>
+        {syncMeta.error_message?.startsWith('OAUTH_ISOLATED_CODE:') ? (
+          <div className="rounded-xl border border-[#FFB300] bg-[#FFB300]/15 p-3.5 text-xs space-y-2">
+            <p className="font-bold text-[var(--text-primary)]">
+              Almost done! Copy this one-time Google Sign-In code, tap "Done" at the top-left to return to your DF Home-Screen app, and paste it under "Paste Sign-In Code" in Settings:
+            </p>
+            <code className="block p-2 rounded bg-[var(--bg-canvas)] text-[#10B981] break-all select-all font-mono">
+              {syncMeta.error_message.replace('OAUTH_ISOLATED_CODE:', '')}
+            </code>
+          </div>
+        ) : (
+          (authError || syncMeta.error_message) && (
+            <p className="text-xs text-[#EF4444] font-medium leading-relaxed">
+              {authError ?? syncMeta.error_message}
+            </p>
+          )
+        )}
+
+        {!isTauriDesktop() && !isGoogleConnected && (
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setShowManualCodeBox((v) => !v)}
+              className="text-[11px] text-[var(--text-muted)] underline cursor-pointer"
+            >
+              {showManualCodeBox
+                ? 'Hide manual code paste'
+                : 'iOS opened a separate sheet? Paste one-time Sign-In code'}
+            </button>
+            {showManualCodeBox && (
+              <div className="flex gap-2 mt-2">
+                <input
+                  type="text"
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value)}
+                  placeholder="Paste 4/0A... code here"
+                  className="flex-1 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setAuthError(null);
+                    try {
+                      await exchangeManualOAuthCode(manualCode);
+                      await onSyncNow();
+                      window.location.reload();
+                    } catch (e) {
+                      setAuthError(
+                        e instanceof Error ? e.message : 'Code exchange failed'
+                      );
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#10B981] text-white cursor-pointer"
+                >
+                  Complete Sign-In
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </section>
 

@@ -310,6 +310,14 @@ export async function completePendingWebOAuthRedirect(): Promise<SyncMeta | null
 
   const code = searchParams.get('code');
   const returnedQueryState = searchParams.get('state');
+  if (code && !expectedState) {
+    // iOS isolated in-app Safari sheet edge case: localStorage partition differs from Home-Screen app.
+    // Leave a clear message with the one-time code so user can paste it after tapping Done if needed.
+    return setSyncMeta({
+      status: 'error',
+      error_message: `OAUTH_ISOLATED_CODE:${code}`,
+    });
+  }
   if (code && expectedState && returnedQueryState === expectedState) {
     const verifier = store.getItem(PENDING_WEB_OAUTH_VERIFIER) ?? '';
     const redirectUri =
@@ -453,6 +461,75 @@ async function getValidGoogleAccessToken(): Promise<string> {
   );
 }
 
+export async function exchangeManualOAuthCode(rawCodeInput: string): Promise<SyncMeta> {
+  const code = rawCodeInput.trim();
+  const [clientId, clientSecret] = await Promise.all([
+    getDeviceSecret(GOOGLE_CLIENT_ID_SECRET),
+    getDeviceSecret(GOOGLE_CLIENT_SECRET_KEY),
+  ]);
+  if (!clientId) {
+    throw new Error('Save your Google Client ID first.');
+  }
+  const store = getBrowserLocalStorage();
+  const verifier = store?.getItem(PENDING_WEB_OAUTH_VERIFIER) ?? '';
+  const redirectUri =
+    store?.getItem(PENDING_WEB_OAUTH_REDIRECT) || getWebOAuthRedirectUri();
+
+  const tokenParams = new URLSearchParams({
+    client_id: clientId.trim(),
+    code,
+    grant_type: 'authorization_code',
+    redirect_uri: redirectUri,
+  });
+  if (verifier) tokenParams.set('code_verifier', verifier);
+  if (clientSecret?.trim()) tokenParams.set('client_secret', clientSecret.trim());
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: tokenParams.toString(),
+  });
+  if (!tokenRes.ok) {
+    const errText = await tokenRes.text();
+    throw new Error(`Token exchange failed (${tokenRes.status}): ${errText.slice(0, 200)}`);
+  }
+  const tokenJson = await tokenRes.json();
+  const accessToken = tokenJson.access_token as string;
+  const refreshToken = tokenJson.refresh_token as string | undefined;
+  const expiresInSec = Number(tokenJson.expires_in ?? 3500);
+  await setDeviceSecret(GOOGLE_ACCESS_TOKEN_SECRET, accessToken);
+  await setDeviceSecret(
+    GOOGLE_TOKEN_EXPIRY_SECRET,
+    String(Date.now() + (expiresInSec - 60) * 1000)
+  );
+  if (refreshToken) {
+    await setDeviceSecret(GOOGLE_REFRESH_TOKEN_SECRET, refreshToken);
+  }
+  store?.removeItem(PENDING_WEB_OAUTH_STATE);
+  store?.removeItem(PENDING_WEB_OAUTH_VERIFIER);
+  store?.removeItem(PENDING_WEB_OAUTH_REDIRECT);
+  const email = await fetchGoogleUserEmail(accessToken);
+  return setSyncMeta({
+    status: 'idle',
+    connected_email: email ?? 'Google Drive Connected',
+    error_message: undefined,
+  });
+}
+
+async function extractGoogleApiError(res: Response, prefix: string): Promise<string> {
+  try {
+    const text = await res.text();
+    const json = JSON.parse(text);
+    const msg = json?.error?.message;
+    if (typeof msg === 'string' && msg.length > 0) {
+      return `${prefix} (${res.status}): ${msg}`;
+    }
+    return `${prefix} (${res.status}): ${text.slice(0, 220)}`;
+  } catch {
+    return `${prefix} (${res.status}).`;
+  }
+}
+
 async function findAppDataSyncFile(accessToken: string): Promise<string | null> {
   const q = encodeURIComponent(
     `name='${SYNC_FILENAME}' and trashed=false`
@@ -462,7 +539,7 @@ async function findAppDataSyncFile(accessToken: string): Promise<string | null> 
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) {
-    throw new Error(`Drive file lookup failed (${res.status}).`);
+    throw new Error(await extractGoogleApiError(res, 'Drive lookup failed'));
   }
   const data = await res.json();
   const files = Array.isArray(data?.files) ? data.files : [];
@@ -481,7 +558,7 @@ async function downloadAppDataSyncFile(
   });
   if (res.status === 404) return null;
   if (!res.ok) {
-    throw new Error(`Drive download failed (${res.status}).`);
+    throw new Error(await extractGoogleApiError(res, 'Drive download failed'));
   }
   const json = await res.json();
   const parsed = SyncEnvelopeSchema.safeParse(json);

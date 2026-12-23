@@ -185,11 +185,20 @@ export const App: React.FC = () => {
     })();
   }, [triggerBackgroundJobs]);
 
+  const scheduleAutoCloudSync = useCallback(() => {
+    if (!isOnline || !isGoogleConnected) return;
+    window.setTimeout(async () => {
+      const meta = await syncWithGoogleDriveNow();
+      setSyncMetaState(meta);
+    }, 1500);
+  }, [isOnline, isGoogleConnected]);
+
   const handleUpdateSettings = async (
     patch: Partial<Omit<AppSettings, 'updated_at'>>
   ) => {
     const next = await updateSettings(patch);
     setSettings(next);
+    scheduleAutoCloudSync();
     if (patch.cefr_level && isOnline && hasGroqKey) {
       triggerBackgroundJobs();
     }
@@ -197,6 +206,7 @@ export const App: React.FC = () => {
 
   const handleSaveWord = async (wordRecord: Word) => {
     await saveWord(wordRecord);
+    scheduleAutoCloudSync();
     if (isOnline && hasGroqKey) {
       triggerBackgroundJobs();
     }
@@ -210,12 +220,14 @@ export const App: React.FC = () => {
     if (!existing) return undefined;
     const updated = applyMasteryOutcome(existing, outcome);
     await saveWord(updated);
+    scheduleAutoCloudSync();
     return updated;
   };
 
   const handleResetWordMastery = async (word: Word) => {
     const reset = resetWordMastery(word);
     await saveWord(reset);
+    scheduleAutoCloudSync();
   };
 
   const handleCompleteSentencePack = async (
@@ -230,6 +242,7 @@ export const App: React.FC = () => {
       score: scorePercent,
       updated_at: new Date().toISOString(),
     });
+    scheduleAutoCloudSync();
     if (isOnline && hasGroqKey) {
       triggerBackgroundJobs();
     }
@@ -415,7 +428,17 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            {syncMeta.last_synced_at && (
+            {syncMeta.status === 'error' && (
+              <button
+                type="button"
+                onClick={() => setNavTab('settings')}
+                className="text-[10px] text-[#EF4444] font-semibold text-left truncate block w-full hover:underline cursor-pointer"
+                title={syncMeta.error_message}
+              >
+                ⚠ Sync error — view in Settings
+              </button>
+            )}
+            {syncMeta.status !== 'error' && syncMeta.last_synced_at && (
               <div className="text-[10px] text-slate-400 truncate">
                 Synced {new Date(syncMeta.last_synced_at).toLocaleTimeString()}
               </div>
@@ -573,11 +596,14 @@ export const App: React.FC = () => {
               }}
               onSignInGoogle={async () => {
                 const meta = await signInWithGoogleDrive();
-                setIsGoogleConnected(true);
                 setSyncMetaState(meta);
-                const synced = await syncWithGoogleDriveNow();
-                setSyncMetaState(synced);
-                setSettings(await getSettings());
+                const nowConnected = await isGoogleSignedIn();
+                setIsGoogleConnected(nowConnected);
+                if (nowConnected) {
+                  const synced = await syncWithGoogleDriveNow();
+                  setSyncMetaState(synced);
+                  setSettings(await getSettings());
+                }
               }}
               onSignOutGoogle={async () => {
                 const meta = await signOutGoogleDrive();
@@ -651,6 +677,7 @@ export const App: React.FC = () => {
           }}
           onDelete={async (w) => {
             await softDeleteWord(w.id);
+            scheduleAutoCloudSync();
           }}
           onResetMastery={handleResetWordMastery}
           onRefreshSentences={async (w) => {
